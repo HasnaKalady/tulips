@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tulip Field</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;1,500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink: #fdf4ff;
+    --panel: rgba(36, 14, 52, 0.55);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #2a1040; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  .caption {
+    position: fixed; left: 24px; bottom: 22px;
+    font-family: "Cormorant Garamond", Georgia, serif;
+    font-style: italic; font-size: 1.25rem; color: var(--ink);
+    text-shadow: 0 1px 8px rgba(20, 5, 30, 0.7);
+    pointer-events: none;
+  }
+  button {
+    position: fixed; right: 24px; bottom: 20px;
+    font: 500 1rem "Cormorant Garamond", Georgia, serif;
+    color: var(--ink); background: var(--panel);
+    border: 1px solid rgba(253, 244, 255, 0.45);
+    padding: 8px 16px; border-radius: 999px; cursor: pointer;
+    backdrop-filter: blur(6px);
+  }
+  button:hover { background: rgba(36, 14, 52, 0.8); }
+  button:focus-visible { outline: 2px solid #ffe58a; outline-offset: 3px; }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Animated field of tulips. Click to plant a new tulip."></canvas>
+<div class="caption">Click anywhere to plant a tulip</div>
+<button id="save" type="button">Save as PNG</button>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// [shadow, body, highlight]
+const PALETTES = [
+  ['#7a0f2b', '#c81e4a', '#ff7d97'], // crimson
+  ['#5b21b6', '#8b5cf6', '#d8c4ff'], // violet
+  ['#b45309', '#f5a30a', '#ffe58a'], // butter
+  ['#9d174d', '#e0529c', '#ffc2e4'], // orchid pink
+  ['#a8325e', '#f3b6cf', '#fff6fa'], // blush white
+  ['#9a3412', '#f0612f', '#ffb089'], // flame
+];
+
+let W, H, DPR, tulips = [];
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const easeOut = t => 1 - Math.pow(1 - t, 3);
+
+function makeTulip(x, depth, grown = true) {
+  const scale = 0.45 + 0.55 * depth;
+  return {
+    x, depth, scale,
+    palette: PALETTES[Math.floor(Math.random() * PALETTES.length)],
+    height: H * rand(0.26, 0.38) * scale,
+    lean: rand(-0.05, 0.05) * H * scale,
+    phase: rand(0, Math.PI * 2),
+    born: grown ? -Infinity : performance.now(),
+  };
+}
+
+function groundY(depth) {
+  return H * (0.66 + 0.2 * depth);
+}
+
+function populate() {
+  tulips = [];
+  const rows = [0, 0.5, 1];
+  rows.forEach(d => {
+    const gap = (W / 11) * (1.25 - 0.45 * d);
+    for (let x = -gap; x < W + gap; x += gap * rand(0.75, 1.15)) {
+      tulips.push(makeTulip(x + rand(-12, 12), d + rand(-0.1, 0.1)));
+    }
+  });
+  tulips.sort((a, b) => a.depth - b.depth);
+}
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  populate();
+}
+
+function petalPath(w, h) {
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.bezierCurveTo(-w * 1.1, -h * 0.05, -w * 0.95, -h * 0.85, 0, -h);
+  ctx.bezierCurveTo(w * 0.95, -h * 0.85, w * 1.1, -h * 0.05, 0, 0);
+  ctx.closePath();
+}
+
+function fillPetal(w, h, c0, c1) {
+  const g = ctx.createLinearGradient(0, 0, 0, -h);
+  g.addColorStop(0, c0);
+  g.addColorStop(1, c1);
+  ctx.fillStyle = g;
+  petalPath(w, h);
+  ctx.fill();
+}
+
+function drawLeaf(bx, by, dir, len, sway, grow) {
+  const L = len * grow;
+  const tx = bx + dir * L * 0.55 + sway * L * 0.5;
+  const ty = by - L;
+  const g = ctx.createLinearGradient(bx, by, tx, ty);
+  g.addColorStop(0, '#14532d');
+  g.addColorStop(1, '#4ade80');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(bx, by);
+  ctx.quadraticCurveTo(bx + dir * L * 0.75, by - L * 0.3, tx, ty);
+  ctx.quadraticCurveTo(bx + dir * L * 0.2, by - L * 0.6, bx, by);
+  ctx.fill();
+}
+
+function drawTulip(t, now) {
+  const age = Math.min((now - t.born) / 2200, 1);
+  const grow = reduceMotion ? 1 : easeOut(age);
+  const bloom = reduceMotion ? 1 : easeOut(Math.max(0, (age - 0.55) / 0.45));
+  const sway = reduceMotion ? 0 : Math.sin(now * 0.0009 + t.phase) * 0.05;
+
+  const gy = groundY(t.depth);
+  const h = t.height * grow;
+  const tipX = t.x + t.lean * grow + sway * h;
+  const tipY = gy - h;
+  const ctrlX = t.x + t.lean * 0.3 + sway * h * 0.35;
+  const ctrlY = gy - h * 0.55;
+
+  // leaves
+  const leafLen = t.height * 0.7;
+  drawLeaf(t.x, gy, -1, leafLen, sway, grow);
+  drawLeaf(t.x, gy, 1, leafLen * 0.85, sway, grow);
+
+  // stem
+  ctx.strokeStyle = '#1f7a3f';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = Math.max(2, 5 * t.scale);
+  ctx.beginPath();
+  ctx.moveTo(t.x, gy);
+  ctx.quadraticCurveTo(ctrlX, ctrlY, tipX, tipY);
+  ctx.stroke();
+
+  // flower head
+  const angle = Math.atan2(tipX - ctrlX, -(tipY - ctrlY));
+  const s = t.height * 0.34 * bloom;
+  if (s < 2) return;
+  const w = s * 0.5;
+  const [shadow, body, light] = t.palette;
+
+  ctx.save();
+  ctx.translate(tipX, tipY + s * 0.08);
+  ctx.rotate(angle);
+
+  // back petals (open slightly as the flower blooms)
+  const open = 0.22 + 0.12 * bloom;
+  [-1, 1].forEach(side => {
+    ctx.save();
+    ctx.rotate(side * open);
+    fillPetal(w * 0.95, s * 0.98, shadow, body);
+    ctx.restore();
+  });
+
+  // front petal
+  fillPetal(w, s, body, light);
+
+  // soft highlight along the front petal
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  ctx.lineWidth = Math.max(1, s * 0.04);
+  ctx.beginPath();
+  ctx.moveTo(-w * 0.25, -s * 0.15);
+  ctx.quadraticCurveTo(-w * 0.45, -s * 0.55, -w * 0.12, -s * 0.88);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawBackdrop(now) {
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#2a1040');
+  sky.addColorStop(0.45, '#8a3a7c');
+  sky.addColorStop(0.7, '#f19a9a');
+  sky.addColorStop(1, '#ffd9a8');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // low sun glow
+  const pulse = reduceMotion ? 0 : Math.sin(now * 0.0004) * 0.03;
+  const sun = ctx.createRadialGradient(W * 0.72, H * 0.62, 0, W * 0.72, H * 0.62, H * (0.45 + pulse));
+  sun.addColorStop(0, 'rgba(255, 238, 190, 0.95)');
+  sun.addColorStop(0.25, 'rgba(255, 190, 150, 0.45)');
+  sun.addColorStop(1, 'rgba(255, 150, 150, 0)');
+  ctx.fillStyle = sun;
+  ctx.fillRect(0, 0, W, H);
+
+  // ground
+  const gr = ctx.createLinearGradient(0, H * 0.62, 0, H);
+  gr.addColorStop(0, '#2f6b3f');
+  gr.addColorStop(1, '#0f3a24');
+  ctx.fillStyle = gr;
+  ctx.fillRect(0, H * 0.66, W, H);
+}
+
+function haze(depth) {
+  // soft mist between depth rows so distant flowers recede
+  const y = groundY(depth);
+  const g = ctx.createLinearGradient(0, y - H * 0.4, 0, y + H * 0.08);
+  g.addColorStop(0, 'rgba(255, 190, 200, 0)');
+  g.addColorStop(1, 'rgba(255, 200, 190, 0.22)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, y - H * 0.4, W, H * 0.48);
+}
+
+let hazeDone;
+function frame(now) {
+  drawBackdrop(now);
+  hazeDone = new Set();
+  let lastBand = -1;
+  tulips.forEach(t => {
+    const band = t.depth < 0.25 ? 0 : t.depth < 0.75 ? 1 : 2;
+    if (band !== lastBand && lastBand !== -1) haze(lastBand === 0 ? 0.2 : 0.55);
+    lastBand = band;
+    drawTulip(t, now);
+  });
+  requestAnimationFrame(frame);
+}
+
+canvas.addEventListener('pointerdown', e => {
+  // pick the row whose ground line is closest to the click
+  const rows = [0, 0.5, 1];
+  const d = rows.reduce((best, r) =>
+    Math.abs(groundY(r) - e.clientY) < Math.abs(groundY(best) - e.clientY) ? r : best, 1);
+  tulips.push(makeTulip(e.clientX, d, false));
+  tulips.sort((a, b) => a.depth - b.depth);
+});
+
+document.getElementById('save').addEventListener('click', () => {
+  canvas.toBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'tulips.png';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+});
+
+window.addEventListener('resize', resize);
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
